@@ -1,0 +1,1175 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>適正価格シミュレーターPro ─ 診断ツール</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body { font-family: 'Noto Sans JP', 'Hiragino Sans', 'Yu Gothic', sans-serif; background: #0a0e17; color: #e8ecf1; min-height: 100vh; }
+</style>
+<script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+<script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+<script crossorigin src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+</head>
+<body>
+<div id="root"></div>
+<script type="text/babel">
+const { useState, useCallback, useMemo } = React;
+
+// ============================================================
+// 適正価格シミュレーターPro - 電話対応・診断ツール
+// ============================================================
+// 法的注意: 本ツールはデータ分析・資料作成支援ツールです。
+// 交渉代行・法的助言を行うものではありません。
+// 計算式の根拠: 経産省ガイドライン、公正取引委員会指針、
+// 埼玉県価格交渉支援ツール等の公的ツールに準拠
+// ============================================================
+
+// –– 業種別マスターデータベース ––
+const INDUSTRY_DATABASE = {
+  metal_processing: {
+    id: "metal_processing",
+    name: "金属加工業",
+    code: "中分類24",
+    description: "切削・研削・プレス・板金・溶接等",
+    typicalCostStructure: { material: 52, labor: 18, energy: 10, overhead: 20 },
+    keyMaterials: [
+      { name: "アルミニウム", index: "CGPI:非鉄金属", volatility: "高" },
+      { name: "ステンレス鋼材", index: "CGPI:特殊鋼", volatility: "高" },
+      { name: "普通鋼鋼材(SPCC等)", index: "CGPI:普通鋼鋼材", volatility: "中" },
+      { name: "銅・黄銅", index: "CGPI:非鉄金属", volatility: "高" },
+    ],
+    energySources: ["電力(動力)", "ガス(溶接・熱処理)"],
+    yieldRelevant: true,
+    scrapRelevant: true,
+    simpleQuestions: [
+      { id: "sq1", label: "主要製品の現行単価（円）", key: "currentPrice", type: "number", unit: "円", required: true },
+      { id: "sq2", label: "主な使用材料", key: "mainMaterial", type: "select", options: ["アルミニウム", "ステンレス", "普通鋼(SS/SPCC)", "銅・黄銅", "その他"], required: true },
+      { id: "sq3", label: "材料費が占める割合（概算%）", key: "materialRatio", type: "number", unit: "%", required: true, default: 52 },
+      { id: "sq4", label: "最後に価格改定した時期", key: "lastRevision", type: "select", options: ["1年以内", "1〜2年前", "2〜3年前", "3年以上前", "改定したことがない"], required: true },
+      { id: "sq5", label: "年間取引額（概算）", key: "annualVolume", type: "number", unit: "万円", required: true },
+      { id: "sq6", label: "主要取引先の数", key: "clientCount", type: "number", unit: "社", required: false },
+    ],
+    detailedQuestions: [
+      { section: "製品・技術情報", items: [
+        { id: "dq1", label: "製品名・品番", key: "productName", type: "text" },
+        { id: "dq2", label: "生産形態", key: "productionType", type: "select", options: ["多品種少量", "中量産", "量産"] },
+        { id: "dq3", label: "段取り替え頻度（日あたり回数）", key: "setupFreq", type: "number", unit: "回/日" },
+        { id: "dq4", label: "製品重量（Net）", key: "productWeight", type: "number", unit: "kg" },
+        { id: "dq5", label: "投入材料重量（Gross）", key: "grossWeight", type: "number", unit: "kg" },
+        { id: "dq6", label: "歩留まり率", key: "yieldRate", type: "number", unit: "%" },
+        { id: "dq7", label: "スクラップ売却単価", key: "scrapPrice", type: "number", unit: "円/kg" },
+      ]},
+      { section: "原価データ", items: [
+        { id: "dq8", label: "材料仕入単価（現在）", key: "materialPriceCurrent", type: "number", unit: "円/kg" },
+        { id: "dq9", label: "材料仕入単価（基準時点）", key: "materialPriceBase", type: "number", unit: "円/kg" },
+        { id: "dq10", label: "加工時間（1個あたり）", key: "processingTime", type: "number", unit: "分" },
+        { id: "dq11", label: "アワーレート（現在）", key: "hourRateCurrent", type: "number", unit: "円/時間" },
+        { id: "dq12", label: "アワーレート（基準時点）", key: "hourRateBase", type: "number", unit: "円/時間" },
+        { id: "dq13", label: "消費電力（設備kW）", key: "powerConsumption", type: "number", unit: "kW" },
+        { id: "dq14", label: "電力単価（現在）", key: "electricityPriceCurrent", type: "number", unit: "円/kWh" },
+        { id: "dq15", label: "電力単価（基準時点）", key: "electricityPriceBase", type: "number", unit: "円/kWh" },
+      ]},
+      { section: "労務費", items: [
+        { id: "dq16", label: "製造部門の年間人件費総額", key: "totalLaborCost", type: "number", unit: "万円" },
+        { id: "dq17", label: "法定福利費率", key: "socialInsuranceRate", type: "number", unit: "%", default: 15.5 },
+        { id: "dq18", label: "年間稼働時間", key: "annualOperatingHours", type: "number", unit: "時間" },
+        { id: "dq19", label: "直近の賃上げ率", key: "wageIncreaseRate", type: "number", unit: "%" },
+      ]},
+      { section: "取引情報", items: [
+        { id: "dq20", label: "取引先名", key: "clientName", type: "text" },
+        { id: "dq21", label: "取引先の資本金", key: "clientCapital", type: "select", options: ["3億円超", "1千万〜3億円", "1千万円以下", "不明"] },
+        { id: "dq22", label: "取引先のパートナーシップ構築宣言", key: "partnershipDecl", type: "select", options: ["宣言済み", "未宣言", "不明"] },
+        { id: "dq23", label: "年間発注数量", key: "annualQuantity", type: "number", unit: "個" },
+        { id: "dq24", label: "契約更新時期", key: "contractRenewal", type: "text" },
+      ]},
+    ],
+    materialPriceChanges: { "アルミニウム": 35, "ステンレス": 28, "普通鋼(SS/SPCC)": 22, "銅・黄銅": 40, "その他": 20 },
+    recentLaborIncrease: 4.5,
+    recentEnergyIncrease: 30,
+  },
+  plastic_molding: {
+    id: "plastic_molding",
+    name: "プラスチック成形業",
+    code: "中分類18",
+    description: "射出成形・ブロー成形・押出成形等",
+    typicalCostStructure: { material: 45, labor: 15, energy: 18, overhead: 22 },
+    keyMaterials: [
+      { name: "PP(ポリプロピレン)", index: "CGPI:合成樹脂", volatility: "高" },
+      { name: "ABS樹脂", index: "CGPI:合成樹脂", volatility: "中" },
+      { name: "POM(ポリアセタール)", index: "CGPI:合成樹脂", volatility: "中" },
+      { name: "ナイロン(PA)", index: "CGPI:合成樹脂", volatility: "中" },
+    ],
+    energySources: ["電力(成形機動力)", "冷却水"],
+    yieldRelevant: true,
+    scrapRelevant: false,
+    simpleQuestions: [
+      { id: "sq1", label: "主要製品の現行単価（円）", key: "currentPrice", type: "number", unit: "円", required: true },
+      { id: "sq2", label: "主な使用樹脂", key: "mainMaterial", type: "select", options: ["PP", "ABS", "POM", "ナイロン(PA)", "その他"], required: true },
+      { id: "sq3", label: "材料費が占める割合（概算%）", key: "materialRatio", type: "number", unit: "%", required: true, default: 45 },
+      { id: "sq4", label: "最後に価格改定した時期", key: "lastRevision", type: "select", options: ["1年以内", "1〜2年前", "2〜3年前", "3年以上前", "改定したことがない"], required: true },
+      { id: "sq5", label: "年間取引額（概算）", key: "annualVolume", type: "number", unit: "万円", required: true },
+      { id: "sq6", label: "材料は自社調達か支給か", key: "materialSource", type: "select", options: ["自社調達", "支給材", "混合"], required: true },
+    ],
+    detailedQuestions: [
+      { section: "製品・技術情報", items: [
+        { id: "dq1", label: "製品名・品番", key: "productName", type: "text" },
+        { id: "dq2", label: "成形方式", key: "moldingType", type: "select", options: ["射出成形", "ブロー成形", "押出成形", "その他"] },
+        { id: "dq3", label: "サイクルタイム", key: "cycleTime", type: "number", unit: "秒" },
+        { id: "dq4", label: "取り数（1ショット）", key: "cavityCount", type: "number", unit: "個" },
+        { id: "dq5", label: "製品重量（ショット重量）", key: "shotWeight", type: "number", unit: "g" },
+        { id: "dq6", label: "ランナー重量", key: "runnerWeight", type: "number", unit: "g" },
+        { id: "dq7", label: "リサイクル率", key: "recycleRate", type: "number", unit: "%" },
+      ]},
+      { section: "原価データ", items: [
+        { id: "dq8", label: "樹脂仕入単価（現在）", key: "materialPriceCurrent", type: "number", unit: "円/kg" },
+        { id: "dq9", label: "樹脂仕入単価（基準時点）", key: "materialPriceBase", type: "number", unit: "円/kg" },
+        { id: "dq10", label: "成形機トン数", key: "machineSize", type: "number", unit: "t" },
+        { id: "dq11", label: "成形機消費電力", key: "machinePower", type: "number", unit: "kW" },
+        { id: "dq12", label: "電力単価（現在）", key: "electricityPriceCurrent", type: "number", unit: "円/kWh" },
+        { id: "dq13", label: "電力単価（基準時点）", key: "electricityPriceBase", type: "number", unit: "円/kWh" },
+        { id: "dq14", label: "金型保管数", key: "moldCount", type: "number", unit: "型" },
+        { id: "dq15", label: "無償保管金型の有無", key: "freeMoldStorage", type: "select", options: ["あり", "なし"] },
+      ]},
+      { section: "労務費", items: [
+        { id: "dq16", label: "製造部門の年間人件費総額", key: "totalLaborCost", type: "number", unit: "万円" },
+        { id: "dq17", label: "法定福利費率", key: "socialInsuranceRate", type: "number", unit: "%", default: 15.5 },
+        { id: "dq18", label: "年間稼働時間", key: "annualOperatingHours", type: "number", unit: "時間" },
+        { id: "dq19", label: "直近の賃上げ率", key: "wageIncreaseRate", type: "number", unit: "%" },
+      ]},
+      { section: "取引情報", items: [
+        { id: "dq20", label: "取引先名", key: "clientName", type: "text" },
+        { id: "dq21", label: "取引先の資本金", key: "clientCapital", type: "select", options: ["3億円超", "1千万〜3億円", "1千万円以下", "不明"] },
+        { id: "dq22", label: "取引先のパートナーシップ構築宣言", key: "partnershipDecl", type: "select", options: ["宣言済み", "未宣言", "不明"] },
+        { id: "dq23", label: "年間発注数量", key: "annualQuantity", type: "number", unit: "個" },
+        { id: "dq24", label: "契約更新時期", key: "contractRenewal", type: "text" },
+      ]},
+    ],
+    materialPriceChanges: { "PP": 25, "ABS": 30, "POM": 22, "ナイロン(PA)": 28, "その他": 20 },
+    recentLaborIncrease: 4.5,
+    recentEnergyIncrease: 35,
+  },
+  sheet_metal_press: {
+    id: "sheet_metal_press",
+    name: "板金・プレス加工業",
+    code: "中分類25",
+    description: "順送プレス・単発プレス・板金加工等",
+    typicalCostStructure: { material: 55, labor: 15, energy: 8, overhead: 22 },
+    keyMaterials: [
+      { name: "冷延鋼板(SPCC)", index: "CGPI:普通鋼鋼材", volatility: "中" },
+      { name: "熱延鋼板(SPHC)", index: "CGPI:普通鋼鋼材", volatility: "中" },
+      { name: "ステンレス鋼板", index: "CGPI:特殊鋼", volatility: "高" },
+      { name: "アルミ板", index: "CGPI:非鉄金属", volatility: "高" },
+    ],
+    energySources: ["電力(プレス機動力)"],
+    yieldRelevant: true,
+    scrapRelevant: true,
+    simpleQuestions: [
+      { id: "sq1", label: "主要製品の現行単価（円）", key: "currentPrice", type: "number", unit: "円", required: true },
+      { id: "sq2", label: "主な使用材料", key: "mainMaterial", type: "select", options: ["冷延鋼板(SPCC)", "熱延鋼板(SPHC)", "ステンレス鋼板", "アルミ板", "その他"], required: true },
+      { id: "sq3", label: "材料費が占める割合（概算%）", key: "materialRatio", type: "number", unit: "%", required: true, default: 55 },
+      { id: "sq4", label: "最後に価格改定した時期", key: "lastRevision", type: "select", options: ["1年以内", "1〜2年前", "2〜3年前", "3年以上前", "改定したことがない"], required: true },
+      { id: "sq5", label: "年間取引額（概算）", key: "annualVolume", type: "number", unit: "万円", required: true },
+      { id: "sq6", label: "主要取引先の数", key: "clientCount", type: "number", unit: "社", required: false },
+    ],
+    detailedQuestions: [
+      { section: "製品・技術情報", items: [
+        { id: "dq1", label: "製品名・品番", key: "productName", type: "text" },
+        { id: "dq2", label: "加工方式", key: "processType", type: "select", options: ["順送プレス", "単発プレス", "板金(曲げ・溶接)", "複合"] },
+        { id: "dq3", label: "板厚", key: "thickness", type: "number", unit: "mm" },
+        { id: "dq4", label: "製品重量（Net）", key: "productWeight", type: "number", unit: "g" },
+        { id: "dq5", label: "ブランク重量（Gross）", key: "grossWeight", type: "number", unit: "g" },
+        { id: "dq6", label: "材料歩留まり率", key: "yieldRate", type: "number", unit: "%" },
+        { id: "dq7", label: "スクラップ売却単価", key: "scrapPrice", type: "number", unit: "円/kg" },
+      ]},
+      { section: "原価データ", items: [
+        { id: "dq8", label: "鋼材仕入単価（現在）", key: "materialPriceCurrent", type: "number", unit: "円/kg" },
+        { id: "dq9", label: "鋼材仕入単価（基準時点）", key: "materialPriceBase", type: "number", unit: "円/kg" },
+        { id: "dq10", label: "加工時間（1個あたり）", key: "processingTime", type: "number", unit: "秒" },
+        { id: "dq11", label: "プレス機トン数", key: "pressCapacity", type: "number", unit: "t" },
+        { id: "dq12", label: "電力単価（現在）", key: "electricityPriceCurrent", type: "number", unit: "円/kWh" },
+        { id: "dq13", label: "電力単価（基準時点）", key: "electricityPriceBase", type: "number", unit: "円/kWh" },
+      ]},
+      { section: "労務費", items: [
+        { id: "dq16", label: "製造部門の年間人件費総額", key: "totalLaborCost", type: "number", unit: "万円" },
+        { id: "dq17", label: "法定福利費率", key: "socialInsuranceRate", type: "number", unit: "%", default: 15.5 },
+        { id: "dq18", label: "年間稼働時間", key: "annualOperatingHours", type: "number", unit: "時間" },
+        { id: "dq19", label: "直近の賃上げ率", key: "wageIncreaseRate", type: "number", unit: "%" },
+      ]},
+      { section: "取引情報", items: [
+        { id: "dq20", label: "取引先名", key: "clientName", type: "text" },
+        { id: "dq21", label: "取引先の資本金", key: "clientCapital", type: "select", options: ["3億円超", "1千万〜3億円", "1千万円以下", "不明"] },
+        { id: "dq22", label: "取引先のパートナーシップ構築宣言", key: "partnershipDecl", type: "select", options: ["宣言済み", "未宣言", "不明"] },
+        { id: "dq23", label: "年間発注数量", key: "annualQuantity", type: "number", unit: "個" },
+        { id: "dq24", label: "契約更新時期", key: "contractRenewal", type: "text" },
+      ]},
+    ],
+    materialPriceChanges: { "冷延鋼板(SPCC)": 22, "熱延鋼板(SPHC)": 20, "ステンレス鋼板": 28, "アルミ板": 35, "その他": 18 },
+    recentLaborIncrease: 4.5,
+    recentEnergyIncrease: 30,
+  },
+  electronic_parts: {
+    id: "electronic_parts",
+    name: "電子部品製造業",
+    code: "中分類28",
+    description: "基板実装・コネクタ・センサー等",
+    typicalCostStructure: { material: 48, labor: 20, energy: 8, overhead: 24 },
+    keyMaterials: [
+      { name: "プリント基板", index: "CGPI:電子部品", volatility: "中" },
+      { name: "半導体部品", index: "CGPI:電子部品", volatility: "高" },
+      { name: "コネクタ端子(銅合金)", index: "CGPI:非鉄金属", volatility: "高" },
+      { name: "はんだ(錫合金)", index: "CGPI:非鉄金属", volatility: "中" },
+    ],
+    energySources: ["電力", "クリーンルーム空調"],
+    yieldRelevant: false,
+    scrapRelevant: false,
+    simpleQuestions: [
+      { id: "sq1", label: "主要製品の現行単価（円）", key: "currentPrice", type: "number", unit: "円", required: true },
+      { id: "sq2", label: "主な使用部材", key: "mainMaterial", type: "select", options: ["プリント基板", "半導体部品", "コネクタ端子", "はんだ", "その他"], required: true },
+      { id: "sq3", label: "材料費が占める割合（概算%）", key: "materialRatio", type: "number", unit: "%", required: true, default: 48 },
+      { id: "sq4", label: "最後に価格改定した時期", key: "lastRevision", type: "select", options: ["1年以内", "1〜2年前", "2〜3年前", "3年以上前", "改定したことがない"], required: true },
+      { id: "sq5", label: "年間取引額（概算）", key: "annualVolume", type: "number", unit: "万円", required: true },
+      { id: "sq6", label: "主要取引先の数", key: "clientCount", type: "number", unit: "社", required: false },
+    ],
+    detailedQuestions: [
+      { section: "製品・技術情報", items: [
+        { id: "dq1", label: "製品名・品番", key: "productName", type: "text" },
+        { id: "dq2", label: "実装方式", key: "mountType", type: "select", options: ["SMT(表面実装)", "スルーホール", "混載", "その他"] },
+        { id: "dq3", label: "実装点数", key: "mountPoints", type: "number", unit: "点" },
+        { id: "dq4", label: "部品点数", key: "partCount", type: "number", unit: "点" },
+      ]},
+      { section: "原価データ", items: [
+        { id: "dq8", label: "主要部材費（現在/個）", key: "materialPriceCurrent", type: "number", unit: "円" },
+        { id: "dq9", label: "主要部材費（基準時点/個）", key: "materialPriceBase", type: "number", unit: "円" },
+        { id: "dq10", label: "加工時間（1個あたり）", key: "processingTime", type: "number", unit: "分" },
+        { id: "dq12", label: "電力単価（現在）", key: "electricityPriceCurrent", type: "number", unit: "円/kWh" },
+        { id: "dq13", label: "電力単価（基準時点）", key: "electricityPriceBase", type: "number", unit: "円/kWh" },
+      ]},
+      { section: "労務費", items: [
+        { id: "dq16", label: "製造部門の年間人件費総額", key: "totalLaborCost", type: "number", unit: "万円" },
+        { id: "dq17", label: "法定福利費率", key: "socialInsuranceRate", type: "number", unit: "%", default: 15.5 },
+        { id: "dq18", label: "年間稼働時間", key: "annualOperatingHours", type: "number", unit: "時間" },
+        { id: "dq19", label: "直近の賃上げ率", key: "wageIncreaseRate", type: "number", unit: "%" },
+      ]},
+      { section: "取引情報", items: [
+        { id: "dq20", label: "取引先名", key: "clientName", type: "text" },
+        { id: "dq21", label: "取引先の資本金", key: "clientCapital", type: "select", options: ["3億円超", "1千万〜3億円", "1千万円以下", "不明"] },
+        { id: "dq22", label: "取引先のパートナーシップ構築宣言", key: "partnershipDecl", type: "select", options: ["宣言済み", "未宣言", "不明"] },
+        { id: "dq23", label: "年間発注数量", key: "annualQuantity", type: "number", unit: "個" },
+        { id: "dq24", label: "契約更新時期", key: "contractRenewal", type: "text" },
+      ]},
+    ],
+    materialPriceChanges: { "プリント基板": 18, "半導体部品": 25, "コネクタ端子": 32, "はんだ": 20, "その他": 15 },
+    recentLaborIncrease: 4.5,
+    recentEnergyIncrease: 30,
+  },
+  textile_sewing: {
+    id: "textile_sewing",
+    name: "繊維・縫製業",
+    code: "中分類11",
+    description: "織物・ニット・縫製加工等",
+    typicalCostStructure: { material: 35, labor: 35, energy: 5, overhead: 25 },
+    keyMaterials: [
+      { name: "綿糸", index: "CGPI:繊維品", volatility: "中" },
+      { name: "合成繊維(ポリエステル等)", index: "CGPI:化学繊維", volatility: "中" },
+      { name: "副資材(ボタン・ファスナー等)", index: "CGPI:その他製品", volatility: "低" },
+    ],
+    energySources: ["電力(ミシン・裁断機)"],
+    yieldRelevant: true,
+    scrapRelevant: false,
+    simpleQuestions: [
+      { id: "sq1", label: "主要製品の現行単価（円）", key: "currentPrice", type: "number", unit: "円", required: true },
+      { id: "sq2", label: "主な使用素材", key: "mainMaterial", type: "select", options: ["綿糸", "合成繊維", "副資材", "その他"], required: true },
+      { id: "sq3", label: "労務費が占める割合（概算%）", key: "laborRatio", type: "number", unit: "%", required: true, default: 35 },
+      { id: "sq4", label: "最後に価格改定した時期", key: "lastRevision", type: "select", options: ["1年以内", "1〜2年前", "2〜3年前", "3年以上前", "改定したことがない"], required: true },
+      { id: "sq5", label: "年間取引額（概算）", key: "annualVolume", type: "number", unit: "万円", required: true },
+      { id: "sq6", label: "主要取引先の数", key: "clientCount", type: "number", unit: "社", required: false },
+    ],
+    detailedQuestions: [
+      { section: "製品・技術情報", items: [
+        { id: "dq1", label: "製品名・品番", key: "productName", type: "text" },
+        { id: "dq2", label: "加工内容", key: "processType", type: "select", options: ["裁断・縫製", "織布", "ニット", "染色", "複合"] },
+        { id: "dq3", label: "工程数", key: "processCount", type: "number", unit: "工程" },
+        { id: "dq4", label: "1枚あたり作業時間", key: "unitTime", type: "number", unit: "分" },
+      ]},
+      { section: "原価データ", items: [
+        { id: "dq8", label: "素材仕入単価（現在）", key: "materialPriceCurrent", type: "number", unit: "円" },
+        { id: "dq9", label: "素材仕入単価（基準時点）", key: "materialPriceBase", type: "number", unit: "円" },
+        { id: "dq10", label: "電力単価（現在）", key: "electricityPriceCurrent", type: "number", unit: "円/kWh" },
+        { id: "dq11", label: "電力単価（基準時点）", key: "electricityPriceBase", type: "number", unit: "円/kWh" },
+      ]},
+      { section: "労務費", items: [
+        { id: "dq16", label: "製造部門の年間人件費総額", key: "totalLaborCost", type: "number", unit: "万円" },
+        { id: "dq17", label: "法定福利費率", key: "socialInsuranceRate", type: "number", unit: "%", default: 15.5 },
+        { id: "dq18", label: "年間稼働時間", key: "annualOperatingHours", type: "number", unit: "時間" },
+        { id: "dq19", label: "直近の賃上げ率", key: "wageIncreaseRate", type: "number", unit: "%" },
+      ]},
+      { section: "取引情報", items: [
+        { id: "dq20", label: "取引先名", key: "clientName", type: "text" },
+        { id: "dq21", label: "取引先の資本金", key: "clientCapital", type: "select", options: ["3億円超", "1千万〜3億円", "1千万円以下", "不明"] },
+        { id: "dq22", label: "取引先のパートナーシップ構築宣言", key: "partnershipDecl", type: "select", options: ["宣言済み", "未宣言", "不明"] },
+        { id: "dq23", label: "年間発注数量", key: "annualQuantity", type: "number", unit: "個" },
+        { id: "dq24", label: "契約更新時期", key: "contractRenewal", type: "text" },
+      ]},
+    ],
+    materialPriceChanges: { "綿糸": 15, "合成繊維": 20, "副資材": 10, "その他": 12 },
+    recentLaborIncrease: 5.0,
+    recentEnergyIncrease: 30,
+  },
+  food_manufacturing: {
+    id: "food_manufacturing",
+    name: "食料品製造業",
+    code: "中分類09",
+    description: "加工食品・飲料・菓子等",
+    typicalCostStructure: { material: 55, labor: 18, energy: 7, overhead: 20 },
+    keyMaterials: [
+      { name: "小麦粉", index: "CGPI:食料品", volatility: "中" },
+      { name: "食用油脂", index: "CGPI:食料品", volatility: "高" },
+      { name: "砂糖", index: "CGPI:食料品", volatility: "中" },
+      { name: "包装資材", index: "CGPI:パルプ・紙", volatility: "低" },
+    ],
+    energySources: ["電力", "ガス(加熱・殺菌)", "冷凍・冷蔵"],
+    yieldRelevant: true,
+    scrapRelevant: false,
+    simpleQuestions: [
+      { id: "sq1", label: "主要製品の現行単価（円）", key: "currentPrice", type: "number", unit: "円", required: true },
+      { id: "sq2", label: "主な原材料", key: "mainMaterial", type: "select", options: ["小麦粉", "食用油脂", "砂糖", "包装資材", "その他"], required: true },
+      { id: "sq3", label: "材料費が占める割合（概算%）", key: "materialRatio", type: "number", unit: "%", required: true, default: 55 },
+      { id: "sq4", label: "最後に価格改定した時期", key: "lastRevision", type: "select", options: ["1年以内", "1〜2年前", "2〜3年前", "3年以上前", "改定したことがない"], required: true },
+      { id: "sq5", label: "年間取引額（概算）", key: "annualVolume", type: "number", unit: "万円", required: true },
+      { id: "sq6", label: "主要取引先の数", key: "clientCount", type: "number", unit: "社", required: false },
+    ],
+    detailedQuestions: [
+      { section: "製品・技術情報", items: [
+        { id: "dq1", label: "製品名", key: "productName", type: "text" },
+        { id: "dq2", label: "製造方式", key: "processType", type: "select", options: ["バッチ生産", "連続生産", "手作業中心"] },
+        { id: "dq3", label: "歩留まり率", key: "yieldRate", type: "number", unit: "%" },
+        { id: "dq4", label: "廃棄ロス率", key: "wasteRate", type: "number", unit: "%" },
+      ]},
+      { section: "原価データ", items: [
+        { id: "dq8", label: "主原料仕入単価（現在）", key: "materialPriceCurrent", type: "number", unit: "円/kg" },
+        { id: "dq9", label: "主原料仕入単価（基準時点）", key: "materialPriceBase", type: "number", unit: "円/kg" },
+        { id: "dq10", label: "電力単価（現在）", key: "electricityPriceCurrent", type: "number", unit: "円/kWh" },
+        { id: "dq11", label: "電力単価（基準時点）", key: "electricityPriceBase", type: "number", unit: "円/kWh" },
+        { id: "dq12", label: "ガス単価（現在）", key: "gasPriceCurrent", type: "number", unit: "円/m³" },
+        { id: "dq13", label: "ガス単価（基準時点）", key: "gasPriceBase", type: "number", unit: "円/m³" },
+      ]},
+      { section: "労務費", items: [
+        { id: "dq16", label: "製造部門の年間人件費総額", key: "totalLaborCost", type: "number", unit: "万円" },
+        { id: "dq17", label: "法定福利費率", key: "socialInsuranceRate", type: "number", unit: "%", default: 15.5 },
+        { id: "dq18", label: "年間稼働時間", key: "annualOperatingHours", type: "number", unit: "時間" },
+        { id: "dq19", label: "直近の賃上げ率", key: "wageIncreaseRate", type: "number", unit: "%" },
+      ]},
+      { section: "取引情報", items: [
+        { id: "dq20", label: "取引先名", key: "clientName", type: "text" },
+        { id: "dq21", label: "取引先の資本金", key: "clientCapital", type: "select", options: ["3億円超", "1千万〜3億円", "1千万円以下", "不明"] },
+        { id: "dq22", label: "取引先のパートナーシップ構築宣言", key: "partnershipDecl", type: "select", options: ["宣言済み", "未宣言", "不明"] },
+        { id: "dq23", label: "年間発注数量", key: "annualQuantity", type: "number", unit: "個" },
+        { id: "dq24", label: "契約更新時期", key: "contractRenewal", type: "text" },
+      ]},
+    ],
+    materialPriceChanges: { "小麦粉": 20, "食用油脂": 35, "砂糖": 18, "包装資材": 12, "その他": 15 },
+    recentLaborIncrease: 5.0,
+    recentEnergyIncrease: 30,
+  },
+  general_machinery: {
+    id: "general_machinery",
+    name: "一般機械製造業",
+    code: "中分類25",
+    description: "産業機械・工作機械・部品等",
+    typicalCostStructure: { material: 45, labor: 22, energy: 8, overhead: 25 },
+    keyMaterials: [
+      { name: "鋳物(FC/FCD)", index: "CGPI:鋳鍛造品", volatility: "中" },
+      { name: "機械用鋼材(S45C等)", index: "CGPI:特殊鋼", volatility: "中" },
+      { name: "ベアリング・シール類", index: "CGPI:一般機械", volatility: "低" },
+      { name: "モーター・電装品", index: "CGPI:電気機器", volatility: "中" },
+    ],
+    energySources: ["電力(工作機械動力)"],
+    yieldRelevant: true,
+    scrapRelevant: true,
+    simpleQuestions: [
+      { id: "sq1", label: "主要製品の現行単価（円）", key: "currentPrice", type: "number", unit: "円", required: true },
+      { id: "sq2", label: "主な使用材料", key: "mainMaterial", type: "select", options: ["鋳物", "機械用鋼材", "ベアリング類", "モーター・電装品", "その他"], required: true },
+      { id: "sq3", label: "材料費が占める割合（概算%）", key: "materialRatio", type: "number", unit: "%", required: true, default: 45 },
+      { id: "sq4", label: "最後に価格改定した時期", key: "lastRevision", type: "select", options: ["1年以内", "1〜2年前", "2〜3年前", "3年以上前", "改定したことがない"], required: true },
+      { id: "sq5", label: "年間取引額（概算）", key: "annualVolume", type: "number", unit: "万円", required: true },
+      { id: "sq6", label: "主要取引先の数", key: "clientCount", type: "number", unit: "社", required: false },
+    ],
+    detailedQuestions: [
+      { section: "製品・技術情報", items: [
+        { id: "dq1", label: "製品名・品番", key: "productName", type: "text" },
+        { id: "dq2", label: "生産形態", key: "productionType", type: "select", options: ["受注生産", "見込生産", "混合"] },
+        { id: "dq3", label: "製品重量", key: "productWeight", type: "number", unit: "kg" },
+        { id: "dq4", label: "主要加工工程", key: "mainProcess", type: "select", options: ["旋削", "フライス", "研削", "放電", "組立", "複合"] },
+      ]},
+      { section: "原価データ", items: [
+        { id: "dq8", label: "材料仕入単価（現在）", key: "materialPriceCurrent", type: "number", unit: "円/kg" },
+        { id: "dq9", label: "材料仕入単価（基準時点）", key: "materialPriceBase", type: "number", unit: "円/kg" },
+        { id: "dq10", label: "加工時間（1個あたり）", key: "processingTime", type: "number", unit: "分" },
+        { id: "dq11", label: "アワーレート（現在）", key: "hourRateCurrent", type: "number", unit: "円/h" },
+        { id: "dq12", label: "アワーレート（基準時点）", key: "hourRateBase", type: "number", unit: "円/h" },
+        { id: "dq13", label: "電力単価（現在）", key: "electricityPriceCurrent", type: "number", unit: "円/kWh" },
+        { id: "dq14", label: "電力単価（基準時点）", key: "electricityPriceBase", type: "number", unit: "円/kWh" },
+      ]},
+      { section: "労務費", items: [
+        { id: "dq16", label: "製造部門の年間人件費総額", key: "totalLaborCost", type: "number", unit: "万円" },
+        { id: "dq17", label: "法定福利費率", key: "socialInsuranceRate", type: "number", unit: "%", default: 15.5 },
+        { id: "dq18", label: "年間稼働時間", key: "annualOperatingHours", type: "number", unit: "時間" },
+        { id: "dq19", label: "直近の賃上げ率", key: "wageIncreaseRate", type: "number", unit: "%" },
+      ]},
+      { section: "取引情報", items: [
+        { id: "dq20", label: "取引先名", key: "clientName", type: "text" },
+        { id: "dq21", label: "取引先の資本金", key: "clientCapital", type: "select", options: ["3億円超", "1千万〜3億円", "1千万円以下", "不明"] },
+        { id: "dq22", label: "取引先のパートナーシップ構築宣言", key: "partnershipDecl", type: "select", options: ["宣言済み", "未宣言", "不明"] },
+        { id: "dq23", label: "年間発注数量", key: "annualQuantity", type: "number", unit: "個" },
+        { id: "dq24", label: "契約更新時期", key: "contractRenewal", type: "text" },
+      ]},
+    ],
+    materialPriceChanges: { "鋳物": 18, "機械用鋼材": 22, "ベアリング類": 10, "モーター・電装品": 15, "その他": 15 },
+    recentLaborIncrease: 4.5,
+    recentEnergyIncrease: 30,
+  },
+};
+
+// –– 計算エンジン ––
+const CalcEngine = {
+  simple: (params) => {
+    const {
+      currentPrice, materialRatio, laborRatio, energyRatio, overheadRatio,
+      materialChangeRate, laborChangeRate, energyChangeRate,
+      annualVolume, lastRevisionYears,
+    } = params;
+
+    const matR = materialRatio / 100;
+    const labR = laborRatio / 100;
+    const eneR = energyRatio / 100;
+    const ovhR = overheadRatio / 100;
+    const matC = materialChangeRate / 100;
+    const labC = laborChangeRate / 100;
+    const eneC = energyChangeRate / 100;
+    const yearMultiplier = lastRevisionYears > 0 ? lastRevisionYears : 1;
+
+    const materialImpact = currentPrice * matR * matC;
+    const laborImpact = currentPrice * labR * labC * yearMultiplier;
+    const energyImpact = currentPrice * eneR * eneC;
+    const totalImpact = materialImpact + laborImpact + energyImpact;
+    const suggestedPrice = currentPrice + totalImpact;
+    const increaseRate = (totalImpact / currentPrice) * 100;
+    const annualImpactYen = annualVolume * (increaseRate / 100);
+
+    return {
+      currentPrice,
+      suggestedPrice: Math.round(suggestedPrice * 100) / 100,
+      totalImpact: Math.round(totalImpact * 100) / 100,
+      increaseRate: Math.round(increaseRate * 100) / 100,
+      annualImpactManYen: Math.round(annualImpactYen * 100) / 100,
+      breakdown: {
+        material: { ratio: materialRatio, changeRate: materialChangeRate, impact: Math.round(materialImpact * 100) / 100 },
+        labor: { ratio: laborRatio, changeRate: laborChangeRate, impact: Math.round(laborImpact * 100) / 100 },
+        energy: { ratio: energyRatio, changeRate: energyChangeRate, impact: Math.round(energyImpact * 100) / 100 },
+      },
+      formula: `適正単価 = ${currentPrice}円 × (1 + ${matR.toFixed(2)}×${matC.toFixed(2)} + ${labR.toFixed(2)}×${labC.toFixed(2)}×${yearMultiplier} + ${eneR.toFixed(2)}×${eneC.toFixed(2)})`,
+      formulaSource: "公正取引委員会「労務費転嫁指針」表1・全社コストアプローチ準拠",
+    };
+  },
+
+  detailed: (params) => {
+    const {
+      currentPrice,
+      grossWeight, productWeight, materialPriceCurrent, materialPriceBase,
+      scrapPrice = 0, scrapPriceBase = 0,
+      processingTimeMinutes, hourRateCurrent, hourRateBase, socialInsuranceRate,
+      powerConsumptionKw, cycleTimeSeconds,
+      electricityPriceCurrent, electricityPriceBase,
+      annualQuantity,
+    } = params;
+
+    const results = {};
+    const scrapWeight = grossWeight && productWeight ? grossWeight - productWeight : 0;
+    const matCostNew = (grossWeight || 0) * (materialPriceCurrent || 0) - scrapWeight * (scrapPrice || 0);
+    const matCostOld = (grossWeight || 0) * (materialPriceBase || 0) - scrapWeight * (scrapPriceBase || 0);
+    results.materialDelta = Math.round((matCostNew - matCostOld) * 100) / 100;
+    results.materialFormula = `(${grossWeight||0}kg × ${materialPriceCurrent||0}円 - ${scrapWeight.toFixed(3)}kg × ${scrapPrice||0}円) - (${grossWeight||0}kg × ${materialPriceBase||0}円 - ${scrapWeight.toFixed(3)}kg × ${scrapPriceBase||0}円)`;
+
+    const procTimeH = (processingTimeMinutes || 0) / 60;
+    const siRate = 1 + (socialInsuranceRate || 15.5) / 100;
+    results.laborDelta = Math.round(procTimeH * ((hourRateCurrent || 0) - (hourRateBase || 0)) * siRate * 100) / 100;
+    results.laborFormula = `${procTimeH.toFixed(4)}h × (${hourRateCurrent||0} - ${hourRateBase||0})円/h × ${siRate.toFixed(3)}`;
+
+    const cycleH = (cycleTimeSeconds || ((processingTimeMinutes || 0) * 60)) / 3600;
+    results.energyDelta = Math.round(
+      (powerConsumptionKw || 0) * cycleH * ((electricityPriceCurrent || 0) - (electricityPriceBase || 0)) * 100
+    ) / 100;
+    results.energyFormula = `${powerConsumptionKw||0}kW × ${cycleH.toFixed(4)}h × (${electricityPriceCurrent||0} - ${electricityPriceBase||0})円/kWh`;
+
+    results.totalDelta = Math.round((results.materialDelta + results.laborDelta + results.energyDelta) * 100) / 100;
+    results.suggestedPrice = Math.round((currentPrice + results.totalDelta) * 100) / 100;
+    results.increaseRate = Math.round((results.totalDelta / currentPrice) * 10000) / 100;
+    results.annualImpact = Math.round(results.totalDelta * (annualQuantity || 0));
+    results.annualImpactManYen = Math.round(results.annualImpact / 10000 * 100) / 100;
+    results.yieldRate = grossWeight && productWeight ? Math.round(productWeight / grossWeight * 10000) / 100 : null;
+
+    return results;
+  },
+};
+
+function revisionToYears(rev) {
+  const map = { "1年以内": 0.5, "1〜2年前": 1.5, "2〜3年前": 2.5, "3年以上前": 4, "改定したことがない": 5 };
+  return map[rev] || 1;
+}
+
+// ============================================================
+// メインコンポーネント
+// ============================================================
+function PriceSimulatorTool() {
+  const [currentView, setCurrentView] = useState("industry");
+  const [selectedIndustry, setSelectedIndustry] = useState(null);
+  const [simpleInputs, setSimpleInputs] = useState({});
+  const [simpleResult, setSimpleResult] = useState(null);
+  const [detailedInputs, setDetailedInputs] = useState({});
+  const [detailedResult, setDetailedResult] = useState(null);
+
+  const industryData = selectedIndustry ? INDUSTRY_DATABASE[selectedIndustry] : null;
+
+  const handleSelectIndustry = useCallback((id) => {
+    setSelectedIndustry(id);
+    setSimpleInputs({});
+    setSimpleResult(null);
+    setDetailedInputs({});
+    setDetailedResult(null);
+    setCurrentView("simple");
+  }, []);
+
+  const handleSimpleInputChange = useCallback((key, value) => {
+    setSimpleInputs(prev => ({ ...prev, [key]: value }));
+  }, []);
+
+  const runSimpleSimulation = useCallback(() => {
+    if (!industryData) return;
+    const cs = industryData.typicalCostStructure;
+    const matRatio = parseFloat(simpleInputs.materialRatio || simpleInputs.laborRatio) || cs.material;
+    const isTextile = selectedIndustry === "textile_sewing";
+
+    let laborR, energyR, overheadR, materialR;
+    if (isTextile) {
+      laborR = parseFloat(simpleInputs.laborRatio) || cs.labor;
+      materialR = cs.material;
+      energyR = cs.energy;
+      overheadR = 100 - materialR - laborR - energyR;
+    } else {
+      materialR = matRatio;
+      laborR = cs.labor;
+      energyR = cs.energy;
+      overheadR = 100 - materialR - laborR - energyR;
+    }
+
+    const mainMat = simpleInputs.mainMaterial || "";
+    const matChange = industryData.materialPriceChanges[mainMat] || 20;
+    const lastYears = revisionToYears(simpleInputs.lastRevision);
+
+    const result = CalcEngine.simple({
+      currentPrice: parseFloat(simpleInputs.currentPrice) || 0,
+      materialRatio: materialR,
+      laborRatio: laborR,
+      energyRatio: energyR,
+      overheadRatio: overheadR > 0 ? overheadR : 0,
+      materialChangeRate: matChange,
+      laborChangeRate: industryData.recentLaborIncrease,
+      energyChangeRate: industryData.recentEnergyIncrease,
+      annualVolume: parseFloat(simpleInputs.annualVolume) || 0,
+      lastRevisionYears: lastYears,
+    });
+    setSimpleResult(result);
+  }, [industryData, simpleInputs, selectedIndustry]);
+
+  const handleDetailedInputChange = useCallback((key, value) => {
+    setDetailedInputs(prev => ({ ...prev, [key]: value }));
+  }, []);
+
+  const runDetailedSimulation = useCallback(() => {
+    if (!industryData) return;
+    const d = detailedInputs;
+    const result = CalcEngine.detailed({
+      currentPrice: parseFloat(simpleInputs.currentPrice) || parseFloat(d.currentPrice) || 0,
+      grossWeight: parseFloat(d.grossWeight) || 0,
+      productWeight: parseFloat(d.productWeight) || 0,
+      materialPriceCurrent: parseFloat(d.materialPriceCurrent) || 0,
+      materialPriceBase: parseFloat(d.materialPriceBase) || 0,
+      scrapPrice: parseFloat(d.scrapPrice) || 0,
+      scrapPriceBase: parseFloat(d.scrapPriceBase) || 0,
+      processingTimeMinutes: parseFloat(d.processingTime) || 0,
+      hourRateCurrent: parseFloat(d.hourRateCurrent) || 0,
+      hourRateBase: parseFloat(d.hourRateBase) || 0,
+      socialInsuranceRate: parseFloat(d.socialInsuranceRate) || 15.5,
+      powerConsumptionKw: parseFloat(d.powerConsumption || d.machinePower) || 0,
+      cycleTimeSeconds: parseFloat(d.cycleTime) || ((parseFloat(d.processingTime) || 0) * 60),
+      electricityPriceCurrent: parseFloat(d.electricityPriceCurrent) || 0,
+      electricityPriceBase: parseFloat(d.electricityPriceBase) || 0,
+      annualQuantity: parseFloat(d.annualQuantity) || 0,
+    });
+    setDetailedResult(result);
+  }, [industryData, detailedInputs, simpleInputs]);
+
+  // –– スタイル ––
+  const styles = {
+    app: {
+      fontFamily: "'Noto Sans JP', 'Hiragino Sans', 'Yu Gothic', sans-serif",
+      background: "#0a0e17",
+      color: "#e8ecf1",
+      minHeight: "100vh",
+      padding: 0,
+      margin: 0,
+    },
+    header: {
+      background: "linear-gradient(135deg, #0d1b2a 0%, #1b2838 50%, #0d1b2a 100%)",
+      borderBottom: "2px solid #1e90ff33",
+      padding: "16px 24px",
+      display: "flex",
+      alignItems: "center",
+      justifyContent: "space-between",
+      flexWrap: "wrap",
+      gap: 12,
+    },
+    headerTitle: { fontSize: 18, fontWeight: 700, color: "#4db8ff", letterSpacing: "0.05em" },
+    headerSub: { fontSize: 11, color: "#7a8fa6", marginTop: 2 },
+    nav: { display: "flex", gap: 6, flexWrap: "wrap" },
+    navBtn: (active) => ({
+      padding: "8px 16px", fontSize: 12, fontWeight: active ? 700 : 500,
+      background: active ? "#1e90ff" : "#1a2332",
+      color: active ? "#fff" : "#8aa4c0",
+      border: active ? "1px solid #1e90ff" : "1px solid #2a3a4e",
+      borderRadius: 6, cursor: "pointer", transition: "all 0.2s",
+    }),
+    main: { padding: "20px 24px", maxWidth: 1100, margin: "0 auto" },
+    card: { background: "#111927", border: "1px solid #1e2d3d", borderRadius: 10, padding: 20, marginBottom: 16 },
+    cardTitle: { fontSize: 15, fontWeight: 700, color: "#4db8ff", marginBottom: 12, display: "flex", alignItems: "center", gap: 8 },
+    industryGrid: { display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(260px, 1fr))", gap: 12 },
+    industryCard: (selected) => ({
+      background: selected ? "#1a2d42" : "#0f1a28",
+      border: selected ? "2px solid #1e90ff" : "1px solid #1e2d3d",
+      borderRadius: 8, padding: "14px 16px", cursor: "pointer", transition: "all 0.2s",
+    }),
+    industryName: { fontSize: 14, fontWeight: 700, color: "#e8ecf1", marginBottom: 4 },
+    industryDesc: { fontSize: 11, color: "#7a8fa6" },
+    costBar: (pct, color) => ({
+      height: 6, borderRadius: 3, background: color, width: `${pct}%`, display: "inline-block", marginRight: 2,
+    }),
+    inputGroup: { marginBottom: 14 },
+    inputLabel: { fontSize: 12, fontWeight: 600, color: "#8aa4c0", marginBottom: 4, display: "flex", alignItems: "center", gap: 6 },
+    input: {
+      width: "100%", padding: "8px 12px", fontSize: 14, background: "#0a1220",
+      border: "1px solid #2a3a4e", borderRadius: 6, color: "#e8ecf1", boxSizing: "border-box", outline: "none",
+    },
+    select: {
+      width: "100%", padding: "8px 12px", fontSize: 14, background: "#0a1220",
+      border: "1px solid #2a3a4e", borderRadius: 6, color: "#e8ecf1", boxSizing: "border-box", outline: "none",
+    },
+    required: { color: "#ff6b6b", fontSize: 10 },
+    unit: { fontSize: 11, color: "#5a7a9a", marginLeft: 4 },
+    btn: (variant) => ({
+      padding: "10px 24px", fontSize: 14, fontWeight: 700, borderRadius: 6, border: "none", cursor: "pointer", transition: "all 0.2s",
+      ...(variant === "primary" ? { background: "linear-gradient(135deg, #1e90ff, #0066cc)", color: "#fff" }
+        : variant === "danger" ? { background: "linear-gradient(135deg, #ff6b6b, #cc3333)", color: "#fff" }
+        : { background: "#1a2332", color: "#8aa4c0", border: "1px solid #2a3a4e" }),
+    }),
+    resultBox: { background: "linear-gradient(135deg, #0a1a2e 0%, #112240 100%)", border: "2px solid #1e90ff44", borderRadius: 10, padding: 20, marginTop: 16 },
+    bigNumber: { fontSize: 32, fontWeight: 800, color: "#4db8ff", letterSpacing: "0.02em" },
+    resultLabel: { fontSize: 12, color: "#7a8fa6", marginBottom: 4 },
+    formulaBox: {
+      background: "#060e18", border: "1px solid #1e2d3d", borderRadius: 6, padding: "10px 14px",
+      fontSize: 11, fontFamily: "'Courier New', monospace", color: "#5ab0f0", lineHeight: 1.6, overflowX: "auto", marginTop: 8,
+    },
+    talkScript: {
+      background: "#0f1e30", border: "1px dashed #2a5a8a", borderRadius: 8, padding: 16,
+      marginTop: 12, fontSize: 13, lineHeight: 1.8, color: "#c0d8f0",
+    },
+    warningBox: {
+      background: "#1a1200", border: "1px solid #ff990033", borderRadius: 6, padding: "10px 14px", fontSize: 11, color: "#ffaa33", marginTop: 8,
+    },
+    sectionDivider: {
+      borderTop: "1px solid #1e2d3d", paddingTop: 16, marginTop: 16, fontSize: 13, fontWeight: 700, color: "#4db8ff", marginBottom: 12,
+    },
+    grid2: { display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 },
+    grid3: { display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 12 },
+    breakdownRow: {
+      display: "flex", justifyContent: "space-between", alignItems: "center", padding: "6px 0", borderBottom: "1px solid #1e2d3d", fontSize: 13,
+    },
+    tag: (color) => ({
+      display: "inline-block", padding: "2px 8px", fontSize: 10, fontWeight: 700, borderRadius: 4,
+      background: color + "22", color: color, marginRight: 6,
+    }),
+    disclaimer: {
+      fontSize: 10, color: "#4a5a6a", lineHeight: 1.6, marginTop: 16, padding: "10px 14px", background: "#080e18", borderRadius: 6,
+    },
+    questionnaireSection: { background: "#0f1a28", border: "1px solid #1e2d3d", borderRadius: 8, padding: 16, marginBottom: 12 },
+    questionnaireSectionTitle: { fontSize: 13, fontWeight: 700, color: "#ff9933", marginBottom: 10, borderBottom: "1px solid #2a3a4e", paddingBottom: 6 },
+    questionItem: {
+      display: "flex", justifyContent: "space-between", alignItems: "center", padding: "5px 0", fontSize: 12, color: "#c0d0e0", borderBottom: "1px dotted #1e2d3d",
+    },
+  };
+
+  // ============================================================
+  // RENDER: 業種選択
+  // ============================================================
+  const renderIndustrySelection = () => (
+    React.createElement('div', null,
+      React.createElement('div', { style: styles.card },
+        React.createElement('div', { style: styles.cardTitle },
+          React.createElement('span', { style: { fontSize: 18 } }, '\u{1F3ED}'),
+          'STEP 1：お客様の業種を選択してください'
+        ),
+        React.createElement('p', { style: { fontSize: 12, color: "#7a8fa6", marginBottom: 16 } },
+          '業種を選択すると、その業種の標準的なコスト構成比と、ヒアリングに必要な質問項目が自動生成されます。'
+        ),
+        React.createElement('div', { style: styles.industryGrid },
+          Object.values(INDUSTRY_DATABASE).map(ind =>
+            React.createElement('div', {
+              key: ind.id,
+              style: styles.industryCard(selectedIndustry === ind.id),
+              onClick: () => handleSelectIndustry(ind.id),
+            },
+              React.createElement('div', { style: styles.industryName }, ind.name),
+              React.createElement('div', { style: styles.industryDesc }, ind.description),
+              React.createElement('div', { style: { marginTop: 8, display: "flex" } },
+                React.createElement('div', { style: styles.costBar(ind.typicalCostStructure.material, "#4db8ff"), title: `材料費 ${ind.typicalCostStructure.material}%` }),
+                React.createElement('div', { style: styles.costBar(ind.typicalCostStructure.labor, "#ff9933"), title: `労務費 ${ind.typicalCostStructure.labor}%` }),
+                React.createElement('div', { style: styles.costBar(ind.typicalCostStructure.energy, "#33cc66"), title: `エネルギー ${ind.typicalCostStructure.energy}%` }),
+                React.createElement('div', { style: styles.costBar(ind.typicalCostStructure.overhead, "#8866cc"), title: `その他 ${ind.typicalCostStructure.overhead}%` })
+              ),
+              React.createElement('div', { style: { marginTop: 4, fontSize: 10, color: "#5a7a9a" } },
+                React.createElement('span', { style: styles.tag("#4db8ff") }, `材料${ind.typicalCostStructure.material}%`),
+                React.createElement('span', { style: styles.tag("#ff9933") }, `労務${ind.typicalCostStructure.labor}%`),
+                React.createElement('span', { style: styles.tag("#33cc66") }, `エネ${ind.typicalCostStructure.energy}%`)
+              )
+            )
+          )
+        )
+      ),
+      React.createElement('div', { style: styles.card },
+        React.createElement('div', { style: styles.cardTitle },
+          React.createElement('span', { style: { fontSize: 16 } }, '\u{1F4CB}'),
+          'データソース・計算式の根拠'
+        ),
+        React.createElement('div', { style: { fontSize: 11, color: "#7a8fa6", lineHeight: 1.8 } },
+          React.createElement('div', null, '■ 簡易計算式: 公正取引委員会「労務費の適切な転嫁のための価格交渉に関する指針」表1（全社コストアプローチ）準拠'),
+          React.createElement('div', null, '■ 厳密計算式: 経産省「素形材産業取引適正化ガイドライン」＋公正取引委員会指針 表2（製品別アプローチ）準拠'),
+          React.createElement('div', null, '■ 材料価格指数: 日本銀行「国内企業物価指数(CGPI)」約807品目'),
+          React.createElement('div', null, '■ サービス価格: 日本銀行「企業向けサービス価格指数(SPPI)」約238品目'),
+          React.createElement('div', null, '■ 労務費指数: 厚生労働省「毎月勤労統計調査」現金給与総額指数'),
+          React.createElement('div', null, '■ 歩留まり計算: 経産省ガイドライン「ダイカスト業界サーチャージ制」モデル準拠')
+        )
+      )
+    )
+  );
+
+  // ============================================================
+  // RENDER: 簡易シミュレーション
+  // ============================================================
+  const renderSimpleSimulation = () => {
+    if (!industryData) return React.createElement('div', { style: { color: "#ff6b6b" } }, '業種を先に選択してください');
+
+    return React.createElement('div', null,
+      React.createElement('div', { style: styles.card },
+        React.createElement('div', { style: styles.cardTitle },
+          React.createElement('span', { style: { fontSize: 16 } }, '\u{1F4DE}'),
+          '簡易診断モード ─ 電話ヒアリング用'
+        ),
+        React.createElement('div', { style: { display: "flex", alignItems: "center", gap: 12, marginBottom: 12 } },
+          React.createElement('span', { style: styles.tag("#4db8ff") }, industryData.name),
+          React.createElement('span', { style: { fontSize: 11, color: "#5a7a9a" } }, industryData.code)
+        ),
+        React.createElement('div', { style: styles.warningBox },
+          '\u26A0\uFE0F 以下の質問をお客様に電話越しでお聞きください。概算で構いません。'
+        )
+      ),
+      React.createElement('div', { style: styles.card },
+        React.createElement('div', { style: styles.cardTitle },
+          React.createElement('span', { style: { fontSize: 16 } }, '\u{1F3A4}'),
+          `ヒアリング項目（${industryData.simpleQuestions.length}問）`
+        ),
+        industryData.simpleQuestions.map(q =>
+          React.createElement('div', { key: q.id, style: styles.inputGroup },
+            React.createElement('div', { style: styles.inputLabel },
+              q.required && React.createElement('span', { style: styles.required }, '必須'),
+              q.label,
+              q.unit && React.createElement('span', { style: styles.unit }, `(${q.unit})`)
+            ),
+            q.type === "select"
+              ? React.createElement('select', {
+                  style: styles.select,
+                  value: simpleInputs[q.key] || "",
+                  onChange: e => handleSimpleInputChange(q.key, e.target.value),
+                },
+                  React.createElement('option', { value: "" }, '選択してください'),
+                  q.options.map(opt => React.createElement('option', { key: opt, value: opt }, opt))
+                )
+              : React.createElement('input', {
+                  style: styles.input,
+                  type: "number",
+                  placeholder: q.default ? `デフォルト: ${q.default}` : "",
+                  value: simpleInputs[q.key] || "",
+                  onChange: e => handleSimpleInputChange(q.key, e.target.value),
+                })
+          )
+        ),
+        React.createElement('div', { style: { marginTop: 16, display: "flex", gap: 12 } },
+          React.createElement('button', { style: styles.btn("primary"), onClick: runSimpleSimulation }, '\u25B6 簡易シミュレーション実行'),
+          React.createElement('button', { style: styles.btn("default"), onClick: () => { setSimpleInputs({}); setSimpleResult(null); } }, 'クリア')
+        )
+      ),
+      simpleResult && React.createElement('div', { style: styles.resultBox },
+        React.createElement('div', { style: styles.cardTitle },
+          React.createElement('span', { style: { fontSize: 16 } }, '\u{1F4CA}'),
+          '簡易シミュレーション結果'
+        ),
+        React.createElement('div', { style: styles.grid3 },
+          React.createElement('div', null,
+            React.createElement('div', { style: styles.resultLabel }, '現行単価'),
+            React.createElement('div', { style: { fontSize: 20, fontWeight: 700, color: "#8aa4c0" } }, `${simpleResult.currentPrice.toLocaleString()}円`)
+          ),
+          React.createElement('div', null,
+            React.createElement('div', { style: styles.resultLabel }, '適正単価（推計）'),
+            React.createElement('div', { style: styles.bigNumber }, `${simpleResult.suggestedPrice.toLocaleString()}円`)
+          ),
+          React.createElement('div', null,
+            React.createElement('div', { style: styles.resultLabel }, '改定率'),
+            React.createElement('div', { style: { fontSize: 24, fontWeight: 800, color: "#ff9933" } }, `+${simpleResult.increaseRate}%`)
+          )
+        ),
+        React.createElement('div', { style: { marginTop: 16, ...styles.grid2 } },
+          React.createElement('div', null,
+            React.createElement('div', { style: styles.resultLabel }, '単価あたり転嫁額'),
+            React.createElement('div', { style: { fontSize: 18, fontWeight: 700, color: "#4db8ff" } }, `+${simpleResult.totalImpact.toLocaleString()}円`)
+          ),
+          React.createElement('div', null,
+            React.createElement('div', { style: styles.resultLabel }, '年間影響額（推計）'),
+            React.createElement('div', { style: { fontSize: 18, fontWeight: 700, color: "#33cc66" } }, `約${simpleResult.annualImpactManYen.toLocaleString()}万円`)
+          )
+        ),
+        React.createElement('div', { style: { marginTop: 16 } },
+          React.createElement('div', { style: { fontSize: 12, fontWeight: 700, color: "#8aa4c0", marginBottom: 8 } }, '費目別内訳'),
+          React.createElement('div', { style: styles.breakdownRow },
+            React.createElement('span', null,
+              React.createElement('span', { style: styles.tag("#4db8ff") }, '材料費'),
+              ` 構成比${simpleResult.breakdown.material.ratio}% × 上昇率${simpleResult.breakdown.material.changeRate}%`
+            ),
+            React.createElement('span', { style: { fontWeight: 700, color: "#4db8ff" } }, `+${simpleResult.breakdown.material.impact.toLocaleString()}円`)
+          ),
+          React.createElement('div', { style: styles.breakdownRow },
+            React.createElement('span', null,
+              React.createElement('span', { style: styles.tag("#ff9933") }, '労務費'),
+              ` 構成比${simpleResult.breakdown.labor.ratio}% × 上昇率${simpleResult.breakdown.labor.changeRate}%`
+            ),
+            React.createElement('span', { style: { fontWeight: 700, color: "#ff9933" } }, `+${simpleResult.breakdown.labor.impact.toLocaleString()}円`)
+          ),
+          React.createElement('div', { style: styles.breakdownRow },
+            React.createElement('span', null,
+              React.createElement('span', { style: styles.tag("#33cc66") }, 'エネルギー'),
+              ` 構成比${simpleResult.breakdown.energy.ratio}% × 上昇率${simpleResult.breakdown.energy.changeRate}%`
+            ),
+            React.createElement('span', { style: { fontWeight: 700, color: "#33cc66" } }, `+${simpleResult.breakdown.energy.impact.toLocaleString()}円`)
+          )
+        ),
+        React.createElement('div', { style: styles.formulaBox },
+          React.createElement('div', { style: { color: "#7a8fa6", marginBottom: 4 } }, `【計算式】${simpleResult.formulaSource}`),
+          React.createElement('div', null, simpleResult.formula),
+          React.createElement('div', null, `= ${simpleResult.suggestedPrice.toLocaleString()}円`)
+        ),
+        React.createElement('div', { style: styles.talkScript },
+          React.createElement('div', { style: { fontSize: 12, fontWeight: 700, color: "#ff9933", marginBottom: 8 } },
+            '\u{1F4DD} お客様への回答トーク例'
+          ),
+          React.createElement('div', null,
+            '「お聞きした内容をもとに簡易診断いたしました。', industryData.name, 'における公的統計データと照合した結果、',
+            React.createElement('strong', { style: { color: "#4db8ff" } },
+              `御社の${simpleInputs.mainMaterial || "主要製品"}の適正単価は、現行${simpleResult.currentPrice.toLocaleString()}円に対して${simpleResult.suggestedPrice.toLocaleString()}円（+${simpleResult.increaseRate}%）`
+            ),
+            'と推計されます。これは、年間の取引額に換算しますと、',
+            React.createElement('strong', { style: { color: "#33cc66" } },
+              `約${simpleResult.annualImpactManYen.toLocaleString()}万円の増収`
+            ),
+            'に繋がる可能性がございます。もちろんこれは簡易的な試算でございますので、より正確な分析をご希望でしたら、御社の詳細な原価データをお預かりして、取引先が断れない根拠資料を作成いたします。」'
+          )
+        ),
+        React.createElement('div', { style: styles.disclaimer },
+          '※ 本診断結果は公的統計データに基づく簡易推計であり、特定の交渉結果を保証するものではありません。',
+          React.createElement('br'),
+          '※ 本サービスはデータ分析・資料作成のみを行い、交渉代行・法的助言は一切行いません。',
+          React.createElement('br'),
+          `※ 計算根拠: ${simpleResult.formulaSource}`
+        )
+      )
+    );
+  };
+
+  // ============================================================
+  // RENDER: 厳密シミュレーション
+  // ============================================================
+  const renderDetailedSimulation = () => {
+    if (!industryData) return React.createElement('div', { style: { color: "#ff6b6b" } }, '業種を先に選択してください');
+
+    return React.createElement('div', null,
+      React.createElement('div', { style: styles.card },
+        React.createElement('div', { style: styles.cardTitle },
+          React.createElement('span', { style: { fontSize: 16 } }, '\u{1F52C}'),
+          '厳密診断モード ─ 製品別アプローチ'
+        ),
+        React.createElement('div', { style: { display: "flex", alignItems: "center", gap: 12, marginBottom: 8 } },
+          React.createElement('span', { style: styles.tag("#ff9933") }, industryData.name),
+          React.createElement('span', { style: { fontSize: 11, color: "#5a7a9a" } }, '経産省ガイドライン＋公正取引委員会指針 表2 準拠')
+        ),
+        React.createElement('div', { style: styles.warningBox },
+          '\u26A0\uFE0F 厳密計算には正確なデータが必要です。Googleフォーム等で事前に回収したデータを入力してください。'
+        )
+      ),
+      industryData.detailedQuestions.map((section, si) =>
+        React.createElement('div', { key: si, style: styles.card },
+          React.createElement('div', { style: styles.sectionDivider }, section.section),
+          React.createElement('div', { style: styles.grid2 },
+            section.items.map(q =>
+              React.createElement('div', { key: q.id, style: styles.inputGroup },
+                React.createElement('div', { style: styles.inputLabel },
+                  q.label,
+                  q.unit && React.createElement('span', { style: styles.unit }, `(${q.unit})`)
+                ),
+                q.type === "select"
+                  ? React.createElement('select', {
+                      style: styles.select,
+                      value: detailedInputs[q.key] || "",
+                      onChange: e => handleDetailedInputChange(q.key, e.target.value),
+                    },
+                      React.createElement('option', { value: "" }, '選択'),
+                      q.options.map(opt => React.createElement('option', { key: opt, value: opt }, opt))
+                    )
+                  : React.createElement('input', {
+                      style: styles.input,
+                      type: q.type === "number" ? "number" : "text",
+                      step: "any",
+                      placeholder: q.default ? `デフォルト: ${q.default}` : "",
+                      value: detailedInputs[q.key] || "",
+                      onChange: e => handleDetailedInputChange(q.key, e.target.value),
+                    })
+              )
+            )
+          )
+        )
+      ),
+      React.createElement('div', { style: { display: "flex", gap: 12, marginBottom: 16 } },
+        React.createElement('button', { style: styles.btn("primary"), onClick: runDetailedSimulation }, '\u25B6 厳密シミュレーション実行'),
+        React.createElement('button', { style: styles.btn("default"), onClick: () => { setDetailedInputs({}); setDetailedResult(null); } }, 'クリア')
+      ),
+      detailedResult && React.createElement('div', { style: styles.resultBox },
+        React.createElement('div', { style: styles.cardTitle },
+          React.createElement('span', { style: { fontSize: 16 } }, '\u{1F4CA}'),
+          '厳密シミュレーション結果'
+        ),
+        React.createElement('div', { style: styles.grid3 },
+          React.createElement('div', null,
+            React.createElement('div', { style: styles.resultLabel }, '現行単価'),
+            React.createElement('div', { style: { fontSize: 20, fontWeight: 700, color: "#8aa4c0" } },
+              `${(parseFloat(simpleInputs.currentPrice) || parseFloat(detailedInputs.currentPrice) || 0).toLocaleString()}円`
+            )
+          ),
+          React.createElement('div', null,
+            React.createElement('div', { style: styles.resultLabel }, '適正単価（厳密推計）'),
+            React.createElement('div', { style: styles.bigNumber }, `${detailedResult.suggestedPrice.toLocaleString()}円`)
+          ),
+          React.createElement('div', null,
+            React.createElement('div', { style: styles.resultLabel }, '改定率'),
+            React.createElement('div', { style: { fontSize: 24, fontWeight: 800, color: "#ff9933" } }, `+${detailedResult.increaseRate}%`)
+          )
+        ),
+        detailedResult.yieldRate && React.createElement('div', { style: { marginTop: 8, fontSize: 12, color: "#7a8fa6" } },
+          `歩留まり率: ${detailedResult.yieldRate}%`
+        ),
+        React.createElement('div', { style: { marginTop: 16 } },
+          React.createElement('div', { style: { fontSize: 12, fontWeight: 700, color: "#8aa4c0", marginBottom: 8 } }, '費目別転嫁額（厳密計算）'),
+          React.createElement('div', { style: styles.breakdownRow },
+            React.createElement('span', null, React.createElement('span', { style: styles.tag("#4db8ff") }, '材料費転嫁')),
+            React.createElement('span', { style: { fontWeight: 700, color: "#4db8ff" } },
+              `${detailedResult.materialDelta >= 0 ? "+" : ""}${detailedResult.materialDelta.toLocaleString()}円`
+            )
+          ),
+          React.createElement('div', { style: styles.formulaBox }, detailedResult.materialFormula),
+          React.createElement('div', { style: { ...styles.breakdownRow, marginTop: 8 } },
+            React.createElement('span', null, React.createElement('span', { style: styles.tag("#ff9933") }, '労務費転嫁')),
+            React.createElement('span', { style: { fontWeight: 700, color: "#ff9933" } },
+              `${detailedResult.laborDelta >= 0 ? "+" : ""}${detailedResult.laborDelta.toLocaleString()}円`
+            )
+          ),
+          React.createElement('div', { style: styles.formulaBox }, detailedResult.laborFormula),
+          React.createElement('div', { style: { ...styles.breakdownRow, marginTop: 8 } },
+            React.createElement('span', null, React.createElement('span', { style: styles.tag("#33cc66") }, 'エネルギー費転嫁')),
+            React.createElement('span', { style: { fontWeight: 700, color: "#33cc66" } },
+              `${detailedResult.energyDelta >= 0 ? "+" : ""}${detailedResult.energyDelta.toLocaleString()}円`
+            )
+          ),
+          React.createElement('div', { style: styles.formulaBox }, detailedResult.energyFormula),
+          React.createElement('div', { style: { ...styles.breakdownRow, marginTop: 12, borderTop: "2px solid #1e90ff44", paddingTop: 8 } },
+            React.createElement('span', { style: { fontWeight: 700 } }, '合計転嫁額'),
+            React.createElement('span', { style: { fontWeight: 800, fontSize: 16, color: "#4db8ff" } },
+              `+${detailedResult.totalDelta.toLocaleString()}円/個`
+            )
+          )
+        ),
+        detailedResult.annualImpact > 0 && React.createElement('div', { style: { marginTop: 12 } },
+          React.createElement('div', { style: styles.resultLabel }, '年間影響額'),
+          React.createElement('div', { style: { fontSize: 20, fontWeight: 800, color: "#33cc66" } },
+            `約${detailedResult.annualImpactManYen.toLocaleString()}万円`,
+            React.createElement('span', { style: { fontSize: 12, fontWeight: 400, color: "#7a8fa6" } },
+              `（${(detailedInputs.annualQuantity || 0).toLocaleString()}個 × ${detailedResult.totalDelta.toLocaleString()}円）`
+            )
+          )
+        ),
+        React.createElement('div', { style: styles.formulaBox },
+          React.createElement('div', { style: { color: "#7a8fa6", marginBottom: 4 } },
+            '【計算根拠】経産省「素形材産業取引適正化ガイドライン」＋公正取引委員会「労務費転嫁指針」表2（製品別アプローチ）'
+          ),
+          React.createElement('div', null, '適正単価 = 現行単価 + 材料費転嫁額 + 労務費転嫁額 + エネルギー費転嫁額'),
+          React.createElement('div', null, `= ${(parseFloat(simpleInputs.currentPrice)||0)} + ${detailedResult.materialDelta} + ${detailedResult.laborDelta} + ${detailedResult.energyDelta}`),
+          React.createElement('div', null, `= ${detailedResult.suggestedPrice}円`)
+        ),
+        React.createElement('div', { style: styles.disclaimer },
+          '※ 本計算結果は公的統計・指針に基づく推計であり、特定の交渉結果を保証するものではありません。',
+          React.createElement('br'),
+          '※ 材料費は歩留まり（投入重量−スクラップ売却益）を考慮した実質コストで計算しています。',
+          React.createElement('br'),
+          '※ 労務費は法定福利費（社会保険料事業者負担分）を含む実質労務費で計算しています。',
+          React.createElement('br'),
+          '※ 本サービスはデータ分析・資料作成のみを行い、交渉代行・法的助言は一切行いません。'
+        )
+      )
+    );
+  };
+
+  // ============================================================
+  // RENDER: 質問書生成
+  // ============================================================
+  const renderQuestionnaire = () => {
+    if (!industryData) return React.createElement('div', { style: { color: "#ff6b6b" } }, '業種を先に選択してください');
+
+    return React.createElement('div', null,
+      React.createElement('div', { style: styles.card },
+        React.createElement('div', { style: styles.cardTitle },
+          React.createElement('span', { style: { fontSize: 16 } }, '\u{1F4CB}'),
+          `厳密診断用ヒアリングシート ─ ${industryData.name}`
+        ),
+        React.createElement('p', { style: { fontSize: 12, color: "#7a8fa6", marginBottom: 12 } },
+          '以下の項目をGoogleフォーム等でお客様に事前送付してください。回答データを「厳密診断」タブに入力することで、取引先が反論できない精度の根拠資料を作成できます。'
+        ),
+        React.createElement('div', { style: styles.warningBox },
+          '\u{1F4A1} 各質問項目には「なぜこのデータが必要か」の戦略的意図を記載しています。お客様への説明や、自身の理解のためにご活用ください。'
+        )
+      ),
+      React.createElement('div', { style: styles.card },
+        React.createElement('div', { style: styles.cardTitle },
+          React.createElement('span', { style: styles.tag("#4db8ff") }, '電話用'),
+          `簡易ヒアリング項目（${industryData.simpleQuestions.length}問）`
+        ),
+        industryData.simpleQuestions.map((q, i) =>
+          React.createElement('div', { key: q.id, style: styles.questionItem },
+            React.createElement('span', null,
+              React.createElement('span', { style: { color: "#4db8ff", fontWeight: 700, marginRight: 8 } }, `Q${i+1}.`),
+              q.label,
+              q.unit && React.createElement('span', { style: styles.unit }, `(${q.unit})`),
+              q.required && React.createElement('span', { style: styles.required }, ' *必須')
+            ),
+            React.createElement('span', { style: { fontSize: 10, color: "#5a7a9a" } },
+              q.type === "select" ? `選択肢: ${q.options.join(" / ")}` : q.type
+            )
+          )
+        )
+      ),
+      industryData.detailedQuestions.map((section, si) =>
+        React.createElement('div', { key: si, style: styles.questionnaireSection },
+          React.createElement('div', { style: styles.questionnaireSectionTitle },
+            `Section ${String.fromCharCode(65 + si)}: ${section.section}`
+          ),
+          section.items.map((q, qi) =>
+            React.createElement('div', { key: q.id, style: styles.questionItem },
+              React.createElement('span', null,
+                React.createElement('span', { style: { color: "#ff9933", fontWeight: 700, marginRight: 8 } },
+                  `${String.fromCharCode(65 + si)}-${qi+1}.`
+                ),
+                q.label,
+                q.unit && React.createElement('span', { style: styles.unit }, `(${q.unit})`)
+              ),
+              React.createElement('span', { style: { fontSize: 10, color: "#5a7a9a" } },
+                q.type === "select" ? `選択: ${q.options.join(" / ")}` : q.type
+              )
+            )
+          )
+        )
+      ),
+      React.createElement('div', { style: styles.card },
+        React.createElement('div', { style: styles.cardTitle },
+          React.createElement('span', { style: { fontSize: 16 } }, '\u{1F4D0}'),
+          '厳密計算で使用する計算式（根拠一覧）'
+        ),
+        React.createElement('div', { style: styles.formulaBox },
+          React.createElement('div', { style: { color: "#ff9933", marginBottom: 6 } }, '■ 材料費転嫁額（歩留まり考慮・スクラップ控除方式）'),
+          React.createElement('div', null, '根拠: 経産省「素形材産業取引適正化ガイドライン」ダイカスト業界サーチャージ制モデル'),
+          React.createElement('div', { style: { marginTop: 4 } },
+            '\u0394材料費 = (投入重量×新材料単価 − スクラップ重量×新スクラップ単価)',
+            React.createElement('br'),
+            '          − (投入重量×旧材料単価 − スクラップ重量×旧スクラップ単価)'
+          ),
+          React.createElement('div', { style: { marginTop: 8, color: "#ff9933" } }, '■ 労務費転嫁額（法定福利費込みアワーレート方式）'),
+          React.createElement('div', null, '根拠: 公正取引委員会「労務費の適切な転嫁のための価格交渉に関する指針」表2'),
+          React.createElement('div', { style: { marginTop: 4 } },
+            '\u0394労務費 = 加工時間(h) × (新アワーレート − 旧アワーレート) × (1 + 法定福利費率)'
+          ),
+          React.createElement('div', { style: { marginTop: 8, color: "#ff9933" } }, '■ エネルギー費転嫁額'),
+          React.createElement('div', null, '根拠: 埼玉県価格交渉支援ツール「企業向けサービス価格指数(SPPI)」連動方式'),
+          React.createElement('div', { style: { marginTop: 4 } },
+            '\u0394エネルギー = 消費電力(kW) × サイクルタイム(h) × (新電力単価 − 旧電力単価)'
+          ),
+          React.createElement('div', { style: { marginTop: 8, color: "#ff9933" } }, '■ 適正単価'),
+          React.createElement('div', { style: { marginTop: 4 } },
+            '適正単価 = 現行単価 + \u0394材料費 + \u0394労務費 + \u0394エネルギー'
+          )
+        ),
+        React.createElement('div', { style: { marginTop: 12, fontSize: 11, color: "#5a7a9a", lineHeight: 1.6 } },
+          '※ 上記の計算式は全て公的機関のガイドライン・指針に準拠しています。',
+          React.createElement('br'),
+          '※ 歩留まり率（= 製品重量 / 投入重量）を反映することで、材料ロスを含んだ実質コストを算出します。',
+          React.createElement('br'),
+          '※ 法定福利費率は社会保険料の事業者負担分（約15.5%）を含みます。',
+          React.createElement('br'),
+          '※ 本ツールは交渉の参考データを提供するものであり、交渉代行・法的助言は行いません。'
+        )
+      )
+    );
+  };
+
+  // ============================================================
+  // RENDER: メイン
+  // ============================================================
+  return React.createElement('div', { style: styles.app },
+    React.createElement('div', { style: styles.header },
+      React.createElement('div', null,
+        React.createElement('div', { style: styles.headerTitle }, '適正価格シミュレーターPro ─ 診断ツール'),
+        React.createElement('div', { style: styles.headerSub }, '電話対応・簡易診断・厳密計算・質問書生成')
+      ),
+      React.createElement('div', { style: styles.nav },
+        React.createElement('button', { style: styles.navBtn(currentView === "industry"), onClick: () => setCurrentView("industry") }, '\u{1F3ED} 業種選択'),
+        React.createElement('button', { style: styles.navBtn(currentView === "simple"), onClick: () => setCurrentView("simple") }, '\u{1F4DE} 簡易診断'),
+        React.createElement('button', { style: styles.navBtn(currentView === "detailed"), onClick: () => setCurrentView("detailed") }, '\u{1F52C} 厳密診断'),
+        React.createElement('button', { style: styles.navBtn(currentView === "questionnaire"), onClick: () => setCurrentView("questionnaire") }, '\u{1F4CB} 質問書')
+      )
+    ),
+    React.createElement('div', { style: styles.main },
+      currentView === "industry" && renderIndustrySelection(),
+      currentView === "simple" && renderSimpleSimulation(),
+      currentView === "detailed" && renderDetailedSimulation(),
+      currentView === "questionnaire" && renderQuestionnaire()
+    )
+  );
+}
+
+const root = ReactDOM.createRoot(document.getElementById('root'));
+root.render(React.createElement(PriceSimulatorTool));
+</script>
+</body>
+</html>
